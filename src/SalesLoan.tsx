@@ -70,7 +70,9 @@ export function SalesScreen({ store, act, me, grantor, go }: P) {
             <div className="rounded-xl border bg-card p-5 text-card-foreground" style={{ marginBottom: 16 }}>
               <h3>Record sales — {lease.tenantName}</h3>
               <div className="text-xs text-muted-foreground" style={{ marginTop: 4 }}>
-                MG {mg ? inr(mg) + "/month" : "—"} · Share {sharePct ? `${sharePct}%` : lease.categories.length ? lease.categories.map((c) => `${c.name} ${c.pct}%`).join(" · ") : "—"}
+                {mg || sharePct || lease.categories.length
+                  ? <>MG {mg ? inr(mg) + "/month" : "—"} · Share {sharePct ? `${sharePct}%` : lease.categories.map((c) => `${c.name} ${c.pct}%`).join(" · ")}</>
+                  : "No minimum-guarantee or revenue-share terms on this lease yet"}
                 {lease.exclusions ? ` · Exclusions: ${lease.exclusions}` : ""}
               </div>
               {lease.exclusions && (

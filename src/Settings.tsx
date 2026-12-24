@@ -24,6 +24,7 @@ const MATRIX: { action: string; cells: string[] }[] = [
 
 export function SettingsPage({ store, act, me }: { store: Store; act: Actions; me: TeamMember }) {
   const [org, setOrg] = useState(store.orgName);
+  const [orgErr, setOrgErr] = useState("");
   const [city, setCity] = useState(store.city);
   const [mEmail, setMEmail] = useState(""); const [mRole, setMRole] = useState<Role>("Billing Team");
   const [connections, setConnections] = useState<ConnectionView[]>([]);
@@ -99,6 +100,9 @@ export function SettingsPage({ store, act, me }: { store: Store; act: Actions; m
       : "That didn't work. Please try again.";
 
   const saveOrg = () => {
+    if (org.trim().length > 200) { setOrgErr("Organisation name is too long — at most 200 characters."); return; }
+    if (city.trim().length > 120) { setOrgErr("City is too long — at most 120 characters."); return; }
+    setOrgErr("");
     act.set({ orgName: org.trim() || store.orgName, city: city.trim() });
   };
 
@@ -263,6 +267,7 @@ export function SettingsPage({ store, act, me }: { store: Store; act: Actions; m
             <Field label="Organisation name"><Input value={org} onChange={(e) => setOrg(e.target.value)} disabled={!finance}  /></Field>
             <Field label="City"><Input value={city} onChange={(e) => setCity(e.target.value)} disabled={!finance}  /></Field>
           </div>
+          {orgErr && <div className="notice notice-red" style={{ marginTop: 10 }}>{orgErr}</div>}
           <Button size="sm" disabled={!finance} onClick={saveOrg}>Save organisation</Button>
           {!finance && <span className="text-xs text-muted-foreground" style={{ marginLeft: 10 }}>Finance Head only.</span>}
           {myOrgs.length > 1 && (

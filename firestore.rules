@@ -255,12 +255,13 @@ service cloud.firestore {
         function valid() {
           return has(["name", "kind", "sizeKb", "uploadedOn", "status", "version", "storagePath"])
             && only(["name", "kind", "sizeKb", "uploadedOn", "leaseUid", "findingUid", "status", "version",
-                     "replacesUid", "storagePath", "textExcerpt", "jobStatus", "jobNote", "jobError"])
+                     "replacesUid", "storagePath", "textExcerpt", "jobStatus", "jobNote", "jobError", "contentHash"])
             && s("name", 400) && s("kind", 120) && s("uploadedOn", 60) && s("storagePath", 600)
             && request.resource.data.status in ["uploaded", "processing", "terms-pending", "ready", "unreadable", "failed"]
             && num("sizeKb") && request.resource.data.version is int && request.resource.data.version >= 1
             && optS("leaseUid", 200) && optS("findingUid", 200) && optS("replacesUid", 200)
-            && optS("textExcerpt", 8000) && optS("jobStatus", 40) && optS("jobNote", 8000) && optS("jobError", 1000);
+            && optS("textExcerpt", 8000) && optS("jobStatus", 40) && optS("jobNote", 8000) && optS("jobError", 1000)
+            && optS("contentHash", 64);
         }
         allow read: if isMember(orgId);
         allow create, update: if hasRole(orgId, ["Finance Head", "Lease Team", "Billing Team"]) && valid();

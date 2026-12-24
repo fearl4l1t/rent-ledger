@@ -3,12 +3,12 @@ import {
   signInWithEmailAndPassword, signInWithPopup, signOut, updateProfile,
   type User,
 } from "firebase/auth";
-import { doc, getDoc, setDoc, writeBatch } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, limit, query, setDoc, where, writeBatch } from "firebase/firestore";
 import { getBlob, ref, uploadBytes } from "firebase/storage";
 import { auth, db, storage } from "./lib/firebase";
 import {
   auditLog, claimInvites, createOrgForCurrentUser, deleteRecord, getProfile,
-  loadRawStore, loadStore, myMemberships, persistFindingDiffs, upsertProfile, writeRecord,
+  loadRawStore, loadStore, myMemberships, patchRecord, persistFindingDiffs, upsertProfile, writeRecord,
 } from "./lib/firestoreData";
 import { getSession, requireOrgId, setSession } from "./lib/session";
 import { reconcileFindings } from "./lib/recompute";
@@ -257,23 +257,44 @@ async function extractAndDescribe(file: File, kind: string) {
   };
 }
 
+async function fileHashHex(file: File): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function assertNotDuplicate(orgId: string, hash: string, exceptUid?: string | null) {
+  const snap = await getDocs(query(collection(db, "orgs", orgId, "documents"), where("contentHash", "==", hash), limit(5))).catch(() => null);
+  const hit = snap?.docs.find((d) => d.id !== exceptUid);
+  if (hit) {
+    throw new ApiError(`This file is already uploaded as “${String((hit.data() as { name?: unknown }).name ?? "")}”.`, "CONFLICT", undefined, { name: String((hit.data() as { name?: unknown }).name ?? "") });
+  }
+}
+
+function assertSupportedFile(file: File, exts: string[]) {
+  const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+  if (!exts.includes(ext)) {
+    throw new ApiError(`Only ${exts.map((e) => "." + e).join(", ")} files can be uploaded.`, "UNSUPPORTED_TYPE");
+  }
+}
+
 export async function uploadDocument(
   file: File,
   opts: { leaseUid?: string | null; kind?: string; replacesUid?: string | null; findingUid?: string | null },
 ): Promise<{ document: any; jobUid: string }> {
   const orgId = requireOrgId();
+  assertSupportedFile(file, ["pdf", "doc", "docx", "txt"]);
+  const kind = opts.kind || "Lease";
+  const contentHash = await fileHashHex(file).catch(() => "");
+  if (contentHash) await assertNotDuplicate(orgId, contentHash, opts.replacesUid ?? null);
   const uid = genUid();
   const path = `orgs/${orgId}/documents/${uid}/${file.name}`;
-  await uploadBytes(ref(storage, path), file);
-  const kind = opts.kind || "Lease";
-  const described = await extractAndDescribe(file, kind);
   let version = 1;
   if (opts.replacesUid) {
     const prev = await getDoc(doc(db, "orgs", orgId, "documents", opts.replacesUid)).catch(() => null);
     const pv = prev?.exists() ? Number((prev.data() as { version?: number }).version ?? 1) : 1;
     version = pv + 1;
   }
-  const record = {
+  const base = {
     name: file.name.slice(0, 400),
     kind,
     sizeKb: Math.round(file.size / 1024),
@@ -283,20 +304,38 @@ export async function uploadDocument(
     version,
     replacesUid: opts.replacesUid ?? null,
     storagePath: path,
-    ...described,
+    contentHash,
+    status: "processing" as const,
+    jobStatus: "queued",
+    jobNote: null as string | null,
+    jobError: null as string | null,
+    textExcerpt: "",
   };
-  await writeRecord(orgId, "documents", uid, record);
+  await writeRecord(orgId, "documents", uid, base);
+  try {
+    await uploadBytes(ref(storage, path), file);
+  } catch {
+    await patchRecord(orgId, "documents", uid, {
+      status: "failed",
+      jobStatus: "failed",
+      jobError: "Upload failed — storage did not accept the file. Use Replace on this document to upload it again.",
+    }).catch(() => {});
+    throw new ApiError("Upload failed — storage did not accept the file. The document is saved as failed; use Replace to try again.", "UPLOAD_FAILED");
+  }
+  const described = await extractAndDescribe(file, kind);
+  await patchRecord(orgId, "documents", uid, described);
   await auditLog("Uploaded document", file.name);
-  return { document: { uid, ...record }, jobUid: uid };
+  return { document: { uid, ...base, ...described }, jobUid: uid };
 }
 
 export async function uploadInvoicePdf(file: File, leaseUid: string): Promise<{ documentUid: string; jobUid: string }> {
   const orgId = requireOrgId();
+  assertSupportedFile(file, ["pdf"]);
+  const contentHash = await fileHashHex(file).catch(() => "");
+  if (contentHash) await assertNotDuplicate(orgId, contentHash, null);
   const uid = genUid();
   const path = `orgs/${orgId}/documents/${uid}/${file.name}`;
-  await uploadBytes(ref(storage, path), file);
-  const described = await extractAndDescribe(file, "Invoice");
-  await writeRecord(orgId, "documents", uid, {
+  const base = {
     name: file.name.slice(0, 400),
     kind: "Invoice",
     sizeKb: Math.round(file.size / 1024),
@@ -306,8 +345,26 @@ export async function uploadInvoicePdf(file: File, leaseUid: string): Promise<{ 
     version: 1,
     replacesUid: null,
     storagePath: path,
-    ...described,
-  });
+    contentHash,
+    status: "processing" as const,
+    jobStatus: "queued",
+    jobNote: null as string | null,
+    jobError: null as string | null,
+    textExcerpt: "",
+  };
+  await writeRecord(orgId, "documents", uid, base);
+  try {
+    await uploadBytes(ref(storage, path), file);
+  } catch {
+    await patchRecord(orgId, "documents", uid, {
+      status: "failed",
+      jobStatus: "failed",
+      jobError: "Upload failed — storage did not accept the file. Use Replace on this document to upload it again.",
+    }).catch(() => {});
+    throw new ApiError("Upload failed — storage did not accept the file. The document is saved as failed; use Replace to try again.", "UPLOAD_FAILED");
+  }
+  const described = await extractAndDescribe(file, "Invoice");
+  await patchRecord(orgId, "documents", uid, described);
   await auditLog("Uploaded invoice PDF", file.name);
   return { documentUid: uid, jobUid: uid };
 }
@@ -361,7 +418,8 @@ export const downloadProof = async (findingUid: string) => {
   const finding = store.findings.find((f) => f.uid === findingUid);
   if (!finding) throw new ApiError("Finding not found.", "NOT_FOUND");
   const bytes = await buildProofPdf(finding, store);
-  saveBlob(new Blob([bytes.slice().buffer as ArrayBuffer], { type: "application/pdf" }), `proof-${findingUid.slice(0, 12)}.pdf`);
+  const slug = finding.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "finding";
+  saveBlob(new Blob([bytes.slice().buffer as ArrayBuffer], { type: "application/pdf" }), `proof-${slug}.pdf`);
 };
 
 /* ---------- engine / TDS / reports ---------- */

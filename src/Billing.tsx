@@ -1,7 +1,7 @@
 import {useRef, useState} from "react";
 import {canPrepareBilling, confirmedTerms, fmtMonth, inr, invoiceOutstanding, scheduleFor, invoiceTotalExclGst, isViewer, todayMonth, uid, type Actions, type Invoice, type Store, type TeamMember, type UsageRecord, } from "./data";
 import {} from "./Leases";
-import {Empty, Field, PageHead, ViewerBlock} from "./ui";
+import {Empty, Field, PageHead, ViewerBlock, useSubmitGuard} from "./ui";
 import type { Tab } from "./App";
 import {ApiError, engineApi, uploadInvoicePdf} from "./api";
 import {Button} from "./components/ui/button";
@@ -14,7 +14,9 @@ const isUsageCharge = (label: string) => /meter|hvac|power|usage|electric/i.test
 
 export function Billing({ store, act, me, grantor, go, openFinding }: P) {
   const [leaseUid, setLeaseUid] = useState("");
-  const [msg, setMsg] = useState("");
+  const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
+  const guard = useSubmitGuard();
+  const fail = (m: string) => { setErr(m); setMsg(""); };
   const [inv, setInv] = useState({ number: "", month: todayMonth(), rent: "", cam: "", other: "", gst: "18", due: "", interest: "0", status: "issued" as Invoice["status"] });
   const [usage, setUsage] = useState({ month: todayMonth(), label: "", quantity: "", unit: "kWh" });
   const [invPdfBusy, setInvPdfBusy] = useState(false);
@@ -32,10 +34,14 @@ export function Billing({ store, act, me, grantor, go, openFinding }: P) {
   const invFor = (month: string) => store.invoices.find((i) => i.leaseUid === lease?.uid && i.month === month && i.status === "issued");
 
   const addInvoice = () => {
-    if (!lease) { setMsg("Add a lease first."); return; }
-    if (!inv.number.trim() || !inv.month) { setMsg("Invoice number and month are required."); return; }
+    if (!guard()) return;
+    if (inv.number.trim().length > 200) { fail("Invoice number is too long — at most 200 characters."); return; }
+    if (!lease) { fail("Add a lease first."); return; }
+    if (!inv.number.trim() || !inv.month) { fail("Invoice number and month are required."); return; }
+    if ([inv.rent, inv.cam, inv.other, inv.gst, inv.interest].some((v) => v.trim() !== "" && (!Number.isFinite(Number(v)) || Number(v) < 0))) { fail("Amounts cannot be negative."); return; }
+    if (Number(inv.gst) > 100) { fail("GST percentage cannot be above 100."); return; }
     if (store.invoices.some((i) => i.leaseUid === lease.uid && i.status === "issued" && i.number.trim().toLowerCase() === inv.number.trim().toLowerCase())) {
-      setMsg(`Invoice ${inv.number.trim()} already exists for this lease. Use a different number, or cancel the existing one first.`);
+      fail(`Invoice ${inv.number.trim()} already exists for this lease. Use a different number, or cancel the existing one first.`);
       return;
     }
     const rec: Invoice = {
@@ -46,13 +52,13 @@ export function Billing({ store, act, me, grantor, go, openFinding }: P) {
     };
     act.set({ invoices: [...store.invoices, rec] });
     act.log("Entered invoice", `${lease.tenantName} · ${rec.number} · ${fmtMonth(rec.month)}`);
-    setMsg(`Invoice ${rec.number} entered for ${fmtMonth(rec.month)}. Findings updated automatically.`);
+    setErr(""); setMsg(`Invoice ${rec.number} entered for ${fmtMonth(rec.month)}. Findings updated automatically.`);
     setInv({ ...inv, number: "", rent: "", cam: "", other: "", interest: "0" });
   };
 
   const generate = async () => {
-    if (store.findingsPaused.paused) { setMsg(`Checks are paused. ${store.findingsPaused.reason ?? ""}`); return; }
-    if (!canPrepareBilling(me)) { setMsg("Billing Team or Finance Head only."); return; }
+    if (store.findingsPaused.paused) { fail(`Checks are paused. ${store.findingsPaused.reason ?? ""}`); return; }
+    if (!canPrepareBilling(me)) { fail("Billing Team or Finance Head only."); return; }
     try {
       const r = await engineApi.recompute();
       await act.refresh();
@@ -60,7 +66,7 @@ export function Billing({ store, act, me, grantor, go, openFinding }: P) {
         ? `Checks paused: ${r.reason ?? ""}`
         : `Checked again: ${r.created} new gap(s) found, ${r.updated} updated, ${r.kept} under review left untouched. Credit notes reduce the billed amount; cancelled invoices count as not billed.`);
     } catch (e) {
-      setMsg(e instanceof ApiError ? e.message : "Recheck failed. Please try again.");
+      fail(e instanceof ApiError ? e.message : "Recheck failed. Please try again.");
     }
   };
 
@@ -80,11 +86,11 @@ export function Billing({ store, act, me, grantor, go, openFinding }: P) {
   const usageLabels = Array.from(new Set(terms.filter((t) => t.kind === "charge" && isUsageCharge(t.label)).map((t) => t.label)));
   const addUsage = () => {
     const label = usageLabels.includes(usage.label) ? usage.label : usage.label.trim() || usageLabels[0] || "";
-    if (!usage.month || !label || !(Number(usage.quantity) > 0)) { setMsg("Month, charge and a quantity above zero are required."); return; }
+    if (!usage.month || !label || !(Number(usage.quantity) > 0)) { fail("Month, charge and a quantity above zero are required."); return; }
     const rec: UsageRecord = { uid: uid(), leaseUid: lease.uid, month: usage.month, chargeLabel: label, quantity: Number(usage.quantity), unit: usage.unit.trim() };
     act.set({ usage: [...store.usage, rec] });
     act.log("Added usage record", `${lease.tenantName} · ${fmtMonth(rec.month)} · ${rec.chargeLabel} · ${rec.quantity}${rec.unit ? ` ${rec.unit}` : ""}`);
-    setMsg(`Usage record added for ${fmtMonth(rec.month)}. Press Recheck billing (top right) to include it.`);
+    setErr(""); setMsg(`Usage record added for ${fmtMonth(rec.month)}. Press Recheck billing (top right) to include it.`);
     setUsage({ ...usage, quantity: "" });
   };
   const onInvoicePdf = async (file: File | undefined) => {
@@ -95,7 +101,7 @@ export function Billing({ store, act, me, grantor, go, openFinding }: P) {
       setMsg(`Invoice PDF "${file.name}" uploaded and being read. When reading finishes, the parsed amounts appear here for review — check them, then add the invoice.`);
       await act.refresh();
     } catch (e) {
-      setMsg(e instanceof ApiError ? e.message : "Invoice upload failed. Please try again.");
+      fail(e instanceof ApiError ? e.message : "Invoice upload failed. Please try again.");
     } finally {
       setInvPdfBusy(false);
       if (invFileRef.current) invFileRef.current.value = "";
@@ -118,6 +124,7 @@ export function Billing({ store, act, me, grantor, go, openFinding }: P) {
         sub="What each month should cost, from confirmed terms. Enter invoices to compare"
         right={<Button className="no-print" disabled={!canPrepareBilling(me)} onClick={generate}>Recheck billing</Button>} />
       {msg && <div className="notice notice-green">{msg}</div>}
+      {err && <div className="notice notice-red">{err}</div>}
       {store.sync.state === "failed" && <div className="notice notice-red">Accounting connection failed (last sync {store.sync.lastSyncAt ?? "never"}) — generating new findings is paused. You can still enter invoices.</div>}
       {!canPrepareBilling(me) && <div className="notice">Billing Team or Finance Head only. You can read the schedule.</div>}
 

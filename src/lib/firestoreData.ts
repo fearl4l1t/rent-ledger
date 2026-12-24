@@ -3,7 +3,7 @@
 // and computes derived maps with the client engine (lib/recompute).
 
 import {
-  addDoc, collection, collectionGroup, deleteDoc, doc, getDoc, getDocs, limit, orderBy,
+  addDoc, collection, collectionGroup, deleteDoc, doc, getDoc, getDocs, limit, onSnapshot, orderBy,
   query, setDoc, updateDoc, where, writeBatch,
 } from "firebase/firestore";
 import { db, auth } from "./firebase";
@@ -133,6 +133,19 @@ export async function loadRawStore(orgId: string): Promise<Store> {
 }
 
 /** Full store with derived maps + merged findings (no writes). */
+// Live freshness: notify when the org document or any workspace collection
+// changes (including in another tab or by another user), so screens reload
+// instead of acting on stale data.
+export function subscribeOrg(orgId: string, onChange: () => void): () => void {
+  const unsubs: Array<() => void> = [];
+  const ignore = () => {};
+  unsubs.push(onSnapshot(doc(db, "orgs", orgId), () => onChange(), ignore));
+  for (const coll of [...Object.values(COLLECTIONS), "audit"]) {
+    unsubs.push(onSnapshot(colRef(orgId, coll), () => onChange(), ignore));
+  }
+  return () => unsubs.forEach((u) => u());
+}
+
 export async function loadStore(orgId: string): Promise<Store> {
   const raw = await loadRawStore(orgId);
   return withDerivedMaps(raw);

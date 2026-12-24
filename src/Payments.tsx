@@ -1,6 +1,6 @@
 import {useState} from "react";
 import {allocatedFor, canApprove, canPrepareBilling, inr, inrShort, invoiceOutstanding, invoiceTotalExclGst, isOverdueCert, isValidPAN, isViewer, tdsFlags, todayLabel, uid, type Actions, type Payment, type Store, type TdsRecord, type TeamMember, } from "./data";
-import {Empty, Field, Modal, PageHead, Stat, ViewerBlock} from "./ui";
+import {Empty, Field, Modal, PageHead, Stat, ViewerBlock, useSubmitGuard} from "./ui";
 import type { Tab } from "./App";
 import {ApiError, tdsApi} from "./api";
 import {Button} from "./components/ui/button";
@@ -196,6 +196,7 @@ export function TdsScreen({ store, act, me, grantor, go }: P) {
   const [deducted, setDeducted] = useState(""); const [certStatus, setCertStatus] = useState<TdsRecord["certificateStatus"]>("missing");
   const [certDate, setCertDate] = useState(""); const [deadline, setDeadline] = useState(""); const [pan, setPan] = useState("");
   const [err, setErr] = useState(""); const [draftUid, setDraftUid] = useState<string | null>(null);
+  const guard = useSubmitGuard();
   const [remindMsg, setRemindMsg] = useState("");
   if (isViewer(me)) return <div><PageHead title="Tax deductions" /><ViewerBlock what="tax records" grantor={grantor} onSettings={() => go("settings")} /></div>;
 
@@ -209,6 +210,7 @@ export function TdsScreen({ store, act, me, grantor, go }: P) {
   const draft = store.tds.find((t) => t.uid === draftUid) ?? null;
 
   const create = () => {
+    if (!guard()) return;
     const tenantName = lease?.tenantName ?? "";
     if (!tenantName && !pan) { setErr("Choose a lease or enter the tenant and PAN."); return; }
     if (!period.trim() || !base) { setErr("Period and invoice base (before GST) are required."); return; }

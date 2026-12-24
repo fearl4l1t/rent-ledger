@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import type { FindingState } from "./data";
 import { Badge } from "./components/ui/badge";
 import { Card } from "./components/ui/card";
@@ -9,6 +9,18 @@ import {
   DialogTitle,
 } from "./components/ui/dialog";
 import { cn } from "./lib/utils";
+
+// Blocks repeat activations inside the same tick (double-clicks / repeated
+// programmatic clicks) before React state has flushed and cleared the form.
+export function useSubmitGuard() {
+  const busy = useRef(false);
+  return () => {
+    if (busy.current) return false;
+    busy.current = true;
+    queueMicrotask(() => { busy.current = false; });
+    return true;
+  };
+}
 
 export function PageHead({ title, sub, right }: { title: string; sub?: string; right?: ReactNode }) {
   return (
@@ -118,7 +130,7 @@ export function ViewerBlock({ what, grantor }: { what: string; grantor: string; 
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <label className="mb-3.5 block">
+    <label className="mb-3.5 block min-w-0">
       <span className="mb-1.5 block text-sm font-medium">{label}</span>
       {children}
     </label>

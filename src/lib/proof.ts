@@ -6,6 +6,22 @@ import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf
 import { inr, invoiceTotalExclGst } from "../data";
 import type { Finding, Store } from "../data";
 
+// pdf-lib's standard fonts use WinAnsi encoding, which cannot represent
+// the rupee sign or arrows. Transliterate money and symbol text so PDF
+// generation never throws on ordinary Indian financial copy.
+export function pdfSafe(text: string): string {
+  return String(text)
+    .replace(/₹/g, "Rs. ")
+    .replace(/→/g, "->")
+    .replace(/×/g, "x")
+    .replace(/✓/g, "[ok]")
+    .replace(/≈/g, "~")
+    .replace(/≥/g, ">=")
+    .replace(/≤/g, "<=")
+    .replace(/[\u2011\u2012\u2013\u2015]/g, "-")
+    .replace(/[^\x20-\x7E\xA0-\xFF\u2018\u2019\u201C\u201D\u2014\u2026\u20AC\u2122]/g, "");
+}
+
 function wrap(text: string, width: number): string[] {
   const words = String(text).replace(/\s+/g, " ").split(" ").filter(Boolean);
   const lines: string[] = [];
@@ -29,7 +45,7 @@ export async function buildProofPdf(f: Finding, store: Store): Promise<Uint8Arra
   const ensure = (need: number) => { if (y - need < M) { page = doc.addPage([W, H]); y = H - M; } };
   const text = (s: string, opts: { size?: number; font?: PDFFont; gap?: number; color?: ReturnType<typeof rgb> } = {}) => {
     const size = opts.size ?? 11, fnt = opts.font ?? font, gap = opts.gap ?? 15;
-    for (const line of wrap(s, Math.floor((W - 2 * M) / (size * 0.52)))) {
+    for (const line of wrap(pdfSafe(s), Math.floor((W - 2 * M) / (size * 0.52)))) {
       ensure(size + 4);
       page.drawText(line, { x: M, y: y - size, size, font: fnt, color: opts.color ?? rgb(0.09, 0.08, 0.06) });
       y -= gap;

@@ -1,6 +1,6 @@
 import {useRef, useState} from "react";
 import {canConfirm, canPrepareLeases, fmtMonth, inr, isValidPAN, isViewer, todayLabel, uid, type Actions, type Doc, type Lease, type Store, type TeamMember, type TermKind, } from "./data";
-import {Empty, Field, PageHead, ViewerBlock} from "./ui";
+import {Empty, Field, PageHead, ViewerBlock, useSubmitGuard} from "./ui";
 import type { Tab } from "./App";
 import {ApiError, downloadDocument, fetchDocumentFile, retryDocument, uploadDocument} from "./api";
 import {extractText, parseLeaseDraft} from "./lib/documents";
@@ -14,9 +14,13 @@ export function Properties({ store, act, me, grantor, go }: P) {
   const [name, setName] = useState(""); const [city, setCity] = useState(store.city || "");
   const [kind, setKind] = useState("Office"); const [area, setArea] = useState("");
   const [err, setErr] = useState("");
+  const guard = useSubmitGuard();
   if (isViewer(me)) return <div><PageHead title="Properties" /><ViewerBlock what="properties" grantor={grantor} onSettings={() => go("settings")} /></div>;
   const add = () => {
+    if (!guard()) return;
     if (!name.trim()) { setErr("Give the property a name."); return; }
+    if (name.trim().length > 200) { setErr("Property name is too long — at most 200 characters."); return; }
+    if (city.trim().length > 120) { setErr("City is too long — at most 120 characters."); return; }
     act.set({ properties: [...store.properties, { uid: uid(), name: name.trim(), city: city.trim(), kind, areaSqft: Number(area) || 0 }] });
     act.log("Added property", name.trim());
     setName(""); setArea(""); setErr("");
@@ -79,6 +83,7 @@ export function Documents({ store, act, me, grantor, go }: P) {
 
   const draftTermsFromDoc = async (d: Doc) => {
     if (!d.leaseUid) { setNotice("Link this document to a lease first, then draft its terms."); return; }
+    if (d.status === "failed" || d.status === "unreadable") { setNotice("This file never uploaded cleanly, so there is nothing to read. Replace it with a readable copy first."); return; }
     try {
       const file = await fetchDocumentFile(d.uid);
       const text = await extractText(file);
@@ -96,7 +101,7 @@ export function Documents({ store, act, me, grantor, go }: P) {
       act.log("Drafted terms from document", `${d.name} · ${fresh.length} term(s)`);
       setNotice(`${fresh.length} term(s) drafted from ${d.name} as Needs review. Add the page and clause, then confirm.`);
     } catch (e) {
-      setNotice(e instanceof ApiError ? e.message : "Drafting terms failed. Please try again.");
+      setNotice(e instanceof ApiError ? e.message : "Drafting terms failed — could not read the stored file. Try again, or replace the document.");
     }
   };
 
@@ -234,11 +239,14 @@ export function LeasesScreen({ store, act, me, grantor, go }: P) {
   const [unit, setUnit] = useState(""); const [start, setStart] = useState("");
   const [end, setEnd] = useState(""); const [err, setErr] = useState("");
   const [selected, setSelected] = useState<string>("");
+  const guard = useSubmitGuard();
   if (isViewer(me)) return <div><PageHead title="Leases & terms" /><ViewerBlock what="leases and terms" grantor={grantor} onSettings={() => go("settings")} /></div>;
 
   const effectiveProperty = propertyUid || store.properties[0]?.uid || "";
   const create = () => {
+    if (!guard()) return;
     if (!effectiveProperty) { setErr("Add a property first."); return; }
+    if (tenant.trim().length > 300) { setErr("Tenant name is too long — at most 300 characters."); return; }
     if (!tenant.trim() || !start || !end) { setErr("Tenant, start date and end date are required."); return; }
     if (end < start) { setErr("End date is before start date."); return; }
     if (pan.trim() && !isValidPAN(pan)) { setErr("Tenant PAN format looks wrong — 10 characters, like ABCDE1234F. Leave blank if unknown."); return; }
@@ -309,7 +317,7 @@ function LeaseDetail({ lease, store, act, me }: { lease: Lease; store: Store; ac
   const [end, setEnd] = useState(lease.endDate);
   const [exclusions, setExclusions] = useState(lease.exclusions);
   const [cats, setCats] = useState(lease.categories.map((c) => ({ ...c })));
-  const [msg, setMsg] = useState("");
+  const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
   const [edits, setEdits] = useState<Record<string, string>>({});
 
   const [kind, setKind] = useState<TermKind>("baseRent");
@@ -354,8 +362,11 @@ function LeaseDetail({ lease, store, act, me }: { lease: Lease; store: Store; ac
     setMsg("Lease details saved.");
   };
 
+  const termGuard = useSubmitGuard();
   const addTerm = () => {
-    if (!valueText.trim() && !valueNum) { setMsg("Enter the term’s value."); return; }
+    if (!termGuard()) return;
+    if (!valueText.trim() && !valueNum) { setErr("Enter the term’s value."); setMsg(""); return; }
+    if (valueNum !== "" && (!Number.isFinite(Number(valueNum)) || Number(valueNum) < 0)) { setErr("Value cannot be negative."); setMsg(""); return; }
     const newUid = uid();
     const eff = supersedes ? (effFrom || lease.startMonth) : (effFrom || null);
     const term = {
@@ -375,6 +386,7 @@ function LeaseDetail({ lease, store, act, me }: { lease: Lease; store: Store; ac
       : store.terms;
     act.set({ terms: [...nextTerms, term] });
     act.log(supersedes ? `Amendment term recorded (${kindMeta.label}) — supersedes earlier term from ${eff ? fmtMonth(eff) : ""}` : `Entered lease term (${kindMeta.label})`, lease.tenantName);
+    setErr("");
     setMsg(supersedes ? "Amendment recorded. Earlier term stays visible as superseded." : "Term entered. A reviewer must confirm it before it calculates.");
     setLabel(""); setValueText(""); setValueNum(""); setPage(""); setClause(""); setEffFrom(""); setFreeFrom(""); setFreeTo(""); setSupersedes("");
   };
@@ -397,16 +409,17 @@ function LeaseDetail({ lease, store, act, me }: { lease: Lease; store: Store; ac
   return (
     <div>
       {msg && <div className="notice notice-green">{msg}</div>}
+      {err && <div className="notice notice-red">{err}</div>}
       <div className="rounded-xl border bg-card p-5 text-card-foreground" style={{ marginBottom: 16 }}>
         <h3>{lease.tenantName} — {prop?.name ?? "property"}</h3>
         <div className="grid gap-4 lg:grid-cols-3" style={{ marginTop: 10 }}>
           <Field label="Tenant PAN"><Input value={pan} onChange={(e) => setPan(e.target.value)} disabled={!canPrepareLeases(me)}  /></Field>
           <Field label="Unit"><Input value={unit} onChange={(e) => setUnit(e.target.value)} disabled={!canPrepareLeases(me)}  /></Field>
           <Field label="Lease period">
-            <div className="flex items-center gap-2.5">
-              <Input type="date" value={start} onChange={(e) => setStart(e.target.value)} disabled={!canPrepareLeases(me)}  />
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Input className="min-w-0" type="date" value={start} onChange={(e) => setStart(e.target.value)} disabled={!canPrepareLeases(me)}  />
               <span className="text-muted-foreground">to</span>
-              <Input type="date" value={end} onChange={(e) => setEnd(e.target.value)} disabled={!canPrepareLeases(me)}  />
+              <Input className="min-w-0" type="date" value={end} onChange={(e) => setEnd(e.target.value)} disabled={!canPrepareLeases(me)}  />
             </div>
           </Field>
         </div>

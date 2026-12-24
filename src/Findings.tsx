@@ -1,7 +1,7 @@
 import {useState} from "react";
 import {} from "./motion";
 import {canApprove, canConfirm, canPrepareBilling, inr, isViewer, todayLabel, uid, type Actions, type Finding, type FindingState, type Store, type TeamMember, } from "./data";
-import {CalcBox, Empty, Field, PageHead, StateBadge, ViewerBlock} from "./ui";
+import {CalcBox, Empty, Field, PageHead, StateBadge, ViewerBlock, useSubmitGuard} from "./ui";
 import type { Tab } from "./App";
 import {ApiError, downloadProof} from "./api";
 import {Button} from "./components/ui/button";
@@ -235,6 +235,7 @@ export function FindingsList({ store, act, me, grantor, go, selectedUid, onSelec
   const [tenantF, setTenantF] = useState("All");
   const [minAmt, setMinAmt] = useState("");
   const [q, setQ] = useState("");
+  const guard = useSubmitGuard();
   const [title, setTitle] = useState(""); const [leaseUid, setLeaseUid] = useState("");
   const [type, setType] = useState(TYPES[0]); const [amount, setAmount] = useState("");
   const [period, setPeriod] = useState(""); const [clauseText, setClauseText] = useState("");
@@ -254,7 +255,9 @@ export function FindingsList({ store, act, me, grantor, go, selectedUid, onSelec
   const totalOpen = store.findings.filter((f) => !["Received", "Rejected", "Written off"].includes(f.state)).reduce((s, f) => s + (f.amount ?? 0), 0);
 
   const createManual = () => {
+    if (!guard()) return;
     if (!title.trim()) { setErr("Give the finding a title."); return; }
+    if (title.trim().length > 500) { setErr("Title is too long — at most 500 characters."); return; }
     const f: Finding = {
       uid: uid(), leaseUid: leaseUid || null, title: title.trim(), type,
       amount: amount === "" ? null : Number(amount), periodLabel: period.trim() || "Period not stated",

@@ -8,8 +8,8 @@ import { ForgotPage, Landing, LoginPage, OnboardPage, SignupPage, type SessionUs
 import { ApiError, authApi, dodoApi, fetchWorkspace, providerDisplay, setActiveOrg, type WorkspaceMe } from "./api";
 import { onAuthStateChanged } from "firebase/auth";
 import { auth } from "./lib/firebase";
-import { setSession } from "./lib/session";
-import { auditLog, claimInvites, myMemberships } from "./lib/firestoreData";
+import { getSession, setSession } from "./lib/session";
+import { auditLog, claimInvites, myMemberships, subscribeOrg } from "./lib/firestoreData";
 import { syncPatch } from "./sync";
 import Dashboard from "./Dashboard";
 import { Documents, LeasesScreen, Properties } from "./Leases";
@@ -29,6 +29,12 @@ export type Tab =
   | "dashboard" | "properties" | "documents" | "leases" | "billing" | "findings" | "proof"
   | "payments" | "tds" | "sales" | "reports" | "settings";
 
+const VALID_TABS: Tab[] = ["dashboard", "properties", "documents", "leases", "billing", "findings", "proof", "payments", "tds", "sales", "reports", "settings"];
+function tabFromUrl(): Tab | null {
+  const t = new URLSearchParams(window.location.search).get("tab");
+  return t && (VALID_TABS as string[]).includes(t) ? (t as Tab) : null;
+}
+
 type View = "landing" | "login" | "signup" | "forgot" | "onboard" | "app";
 
 function describeError(e: unknown): string {
@@ -42,7 +48,7 @@ export default function App() {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [booted, setBooted] = useState(false);
   const [view, setView] = useState<View>("landing");
-  const [tab, setTab] = useState<Tab>("dashboard");
+  const [tab, setTab] = useState<Tab>(() => tabFromUrl() ?? "dashboard");
   const [store, setStore] = useState<Store | null>(null);
   const [meInfo, setMeInfo] = useState<WorkspaceMe | null>(null);
   const [selectedFinding, setSelectedFinding] = useState<string | null>(null);
@@ -118,6 +124,39 @@ export default function App() {
       }
     }
   }, []);
+
+  // Keep the URL in step with the screen so a refresh or a shared link
+  // returns to the same place.
+  useEffect(() => {
+    if (view !== "app") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("tab") !== tab) {
+      params.set("tab", tab);
+      window.history.replaceState({}, "", `${window.location.pathname}?${params.toString()}`);
+    }
+  }, [tab, view]);
+
+  useEffect(() => {
+    const onPop = () => {
+      const t = tabFromUrl();
+      if (t) setTab(t);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  // Reload when the workspace changes elsewhere (another tab or user).
+  useEffect(() => {
+    if (!user || view !== "app") return;
+    const orgId = getSession()?.orgId;
+    if (!orgId) return;
+    let timer: number | undefined;
+    const unsub = subscribeOrg(orgId, () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => { void refresh(); }, 500);
+    });
+    return () => { window.clearTimeout(timer); unsub(); };
+  }, [user, view, refresh]);
 
   // Boot: Firebase Auth session, then workspace (or onboarding).
   useEffect(() => {
@@ -205,7 +244,7 @@ export default function App() {
         localStorage.setItem(`rl-org:${fbUser.uid}`, chosen.orgId);
         setActiveOrg(chosen.orgId, chosen.role);
         setSession({ uid: fbUser.uid, email: u.email, name: u.name, orgId: chosen.orgId, role: chosen.role });
-        setTab("dashboard");
+        if (!tabFromUrl()) setTab("dashboard");
         setView("app");
         await refresh();
         await handlePaymentParams();
