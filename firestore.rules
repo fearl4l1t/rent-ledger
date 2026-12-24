@@ -1,0 +1,419 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (RentLedger — revenue assurance for commercial landlords)
+// ===============================================================
+//
+// users/{uid}
+//   name: string (required, <=120) | email: string (<=200) | phone: string (<=30, optional)
+//   provider: string (<=40) | createdAt: string (<=40)
+//
+// orgs/{orgId}
+//   name: string (required, <=200) | city: string (<=120) | createdBy: string (uid, immutable)
+//   consentNoTraining: bool | syncSystem: string (<=80) | syncState: string (<=20)
+//   lastSyncAt: string (<=40, optional)
+//
+// orgs/{orgId}/members/{uid}
+//   email: string (<=200) | name: string (<=120) | role: enum ROLES
+//
+// orgs/{orgId}/invites/{inviteId}            inviteId = invite token
+//   email: string (required) | role: enum ROLES | token: string | status: pending|claimed
+//   uid: string (optional, set on claim) | createdBy: string
+//
+// orgs/{orgId}/integrations/{provider}       FINANCE HEAD ONLY (holds OAuth secrets)
+//   zoho: {clientId, clientSecret, refreshToken, dc, organizationId, accessToken,
+//          accessTokenExp, state, lastSyncAt, lastError}
+//   tally: {endpoint, state, lastSyncAt, lastError}
+//
+// orgs/{orgId}/audit/{id}                    append-only
+//   at: string | actor: string | actorUid: string (== auth.uid) | action: string | target: string
+//
+// orgs/{orgId}/properties/{id}   {name, city, kind, areaSqft>=0}
+// orgs/{orgId}/leases/{id}       {propertyUid, tenantName, tenantPan, unit, startMonth, endMonth,
+//                                 exclusions, categories: list<=20 of maps}
+// orgs/{orgId}/terms/{id}        {leaseUid, label, kind, valueText, valueNum|null, docUid|null,
+//                                 page, clause, status: enum, effectiveFrom|null, fromMonth|null,
+//                                 toMonth|null, supersededByUid|null}
+// orgs/{orgId}/documents/{id}    {name, kind, sizeKb, uploadedOn, leaseUid|null, findingUid|null,
+//                                 status: enum, version, replacesUid|null, storagePath,
+//                                 textExcerpt, jobStatus|null, jobNote|null, jobError|null}
+// orgs/{orgId}/invoices/{id}     {leaseUid, month, number, rentAmount>=0, camAmount>=0,
+//                                 otherCharges>=0, gstPct>=0, status: enum, interestCharged>=0,
+//                                 shortReason, evidenceDocUid|null, source, zohoId?, tallyRef?}
+// orgs/{orgId}/payments/{id}     {date, amount>0, payerName, reference, allocations: list<=50}
+// orgs/{orgId}/usage/{id}        {leaseUid, month, chargeLabel, quantity>=0, unit}
+// orgs/{orgId}/tds/{id}          {tenantName, pan, periodLabel, form, baseExclGst>=0, ratePct>=0,
+//                                 deducted>=0, certificateStatus: enum, certificateDate,
+//                                 filingDeadline, reminderState: enum}
+// orgs/{orgId}/sales/{id}        {leaseUid, month, reportedSales|null, certSales|null,
+//                                 billedAmount>=0, categoryAmounts: list<=20}
+// orgs/{orgId}/findings/{id}     Finding fields incl. state enum, calcSteps/notes/history lists
+// orgs/{orgId}/reminders/{id}    {tdsUid, status, draftText}
+// orgs/{orgId}/tenantMaps/{id}   {bankName, leaseUid}
+// orgs/{orgId}/snapshots/{id}    {dateLabel, rentRollAnnual, billed, received, openDisputes,
+//                                 verifiedFigures, totalFigures}
+//
+// ROLES = Finance Head | Reviewer | Billing Team | Lease Team | Viewer
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function roleOf(orgId) {
+      let m = /databases/$(database)/documents/orgs/$(orgId)/members/$(request.auth.uid);
+      return exists(m) ? get(m).data.role : "";
+    }
+    function isMember(orgId) { return signedIn() && roleOf(orgId) != ""; }
+    function isFinance(orgId) { return roleOf(orgId) == "Finance Head"; }
+    function hasRole(orgId, roles) { return roleOf(orgId) in roles; }
+
+    function s(field, maxLen) {
+      return request.resource.data[field] is string && request.resource.data[field].size() <= maxLen;
+    }
+    function optS(field, maxLen) {
+      return !(field in request.resource.data)
+        || (request.resource.data[field] is string && request.resource.data[field].size() <= maxLen)
+        || request.resource.data[field] == null;
+    }
+    function num(field) { return request.resource.data[field] is number && request.resource.data[field] >= 0; }
+    function optNum(field) { return !(field in request.resource.data) || request.resource.data[field] == null || num(field); }
+    function month(field) {
+      return request.resource.data[field] is string
+        && request.resource.data[field].matches("^\\d{4}-(0[1-9]|1[0-2])$");
+    }
+    function only(fields) { return request.resource.data.keys().hasOnly(fields); }
+    function has(fields) { return request.resource.data.keys().hasAll(fields); }
+
+    // ---------- users (PII: owner-only) ----------
+    match /users/{uid} {
+      function validUser() {
+        return has(["name", "email", "provider"])
+          && only(["name", "email", "phone", "provider", "createdAt", "orgIds"])
+          && s("name", 120) && s("email", 200) && s("provider", 40)
+          && optS("phone", 30) && optS("createdAt", 40)
+          && (!("orgIds" in request.resource.data)
+              || (request.resource.data.orgIds is list && request.resource.data.orgIds.size() <= 50));
+      }
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow create: if signedIn() && request.auth.uid == uid && validUser();
+      allow update: if signedIn() && request.auth.uid == uid && validUser();
+      allow delete: if false;
+    }
+
+    // ---------- organisations ----------
+    match /orgs/{orgId} {
+      function validOrg() {
+        return has(["name", "city", "createdBy", "consentNoTraining", "syncSystem", "syncState"])
+          && only(["name", "city", "createdBy", "consentNoTraining", "syncSystem", "syncState", "lastSyncAt"])
+          && s("name", 200) && s("city", 120) && s("syncSystem", 80) && s("syncState", 20)
+          && request.resource.data.createdBy is string
+          && request.resource.data.consentNoTraining is bool
+          && optS("lastSyncAt", 40);
+      }
+      allow read: if isMember(orgId);
+      allow create: if signedIn() && request.resource.data.createdBy == request.auth.uid && validOrg();
+      allow update: if isFinance(orgId) && validOrg()
+        && request.resource.data.createdBy == resource.data.createdBy;
+      allow delete: if false;
+
+      // ---------- members ----------
+      match /members/{uid} {
+        function validMember() {
+          return has(["email", "name", "role"]) && only(["email", "name", "role", "inviteToken"])
+            && s("email", 200) && s("name", 120) && optS("inviteToken", 200)
+            && request.resource.data.role in ["Finance Head", "Reviewer", "Billing Team", "Lease Team", "Viewer"];
+        }
+        function validClaim() {
+          // Self-claim from a pending invite addressed to this user's email.
+          // Invite doc id is the token sent via data.inviteToken at claim time.
+          let token = request.resource.data.get("inviteToken", "");
+          let inv = /databases/$(database)/documents/orgs/$(orgId)/invites/$(token);
+          return token != "" && exists(inv)
+            && get(inv).data.email == request.auth.token.email
+            && get(inv).data.status == "pending"
+            && get(inv).data.role == request.resource.data.role;
+        }
+        allow read: if isMember(orgId);
+        allow create: if validMember() && (
+          (isFinance(orgId) && request.resource.data.role != "Finance Head")
+          || (request.auth.uid == uid && validClaim())
+          || (request.auth.uid == uid && getAfter(/databases/$(database)/documents/orgs/$(orgId)).data.createdBy == request.auth.uid)
+        );
+        allow update: if isFinance(orgId) && validMember()
+          && (request.resource.data.role == resource.data.role || request.auth.uid != uid);
+        allow delete: if isFinance(orgId) && request.auth.uid != uid;
+      }
+
+      // ---------- invites ----------
+      match /invites/{inviteId} {
+        function validInvite() {
+          return has(["email", "role", "token", "status", "createdBy"])
+            && only(["email", "role", "token", "status", "createdBy", "uid"])
+            && s("email", 200) && s("token", 200) && s("status", 20)
+            && request.resource.data.role in ["Finance Head", "Reviewer", "Billing Team", "Lease Team", "Viewer"];
+        }
+        allow read: if isFinance(orgId)
+          || (signedIn() && resource.data.email == request.auth.token.email);
+        allow create: if isFinance(orgId) && validInvite()
+          && request.resource.data.status == "pending"
+          && request.resource.data.createdBy == request.auth.uid;
+        allow update: if validInvite()
+          && resource.data.email == request.auth.token.email
+          && resource.data.status == "pending"
+          && request.resource.data.status == "claimed"
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.email == resource.data.email;
+        allow delete: if isFinance(orgId);
+      }
+
+      // ---------- integrations (secrets: Finance Head only) ----------
+      match /integrations/{provider} {
+        function validIntegration() {
+          return only(["clientId", "clientSecret", "refreshToken", "dc", "organizationId",
+              "accessToken", "accessTokenExp", "endpoint", "state", "lastSyncAt", "lastError",
+              "apiKey", "environment", "pilotProductId", "monitoringProductId",
+              "lastPaymentStatus", "lastPaymentAt", "plan"])
+            && optS("clientId", 300) && optS("clientSecret", 600) && optS("refreshToken", 600)
+            && optS("dc", 20) && optS("organizationId", 60) && optS("accessToken", 4000)
+            && optS("endpoint", 300) && optS("state", 20) && optS("lastSyncAt", 40) && optS("lastError", 1000)
+            && optS("apiKey", 400) && optS("environment", 10) && optS("pilotProductId", 200)
+            && optS("monitoringProductId", 200) && optS("lastPaymentStatus", 40)
+            && optS("lastPaymentAt", 60) && optS("plan", 40)
+            && optNum("accessTokenExp");
+        }
+        allow read: if isFinance(orgId);
+        allow write: if isFinance(orgId) && validIntegration();
+        allow delete: if isFinance(orgId);
+      }
+
+      // ---------- audit (append-only, Finance Head reads) ----------
+      match /audit/{id} {
+        function validAudit() {
+          return has(["at", "actor", "actorUid", "action", "target"])
+            && only(["at", "actor", "actorUid", "action", "target"])
+            && s("at", 60) && s("actor", 200) && s("action", 500) && s("target", 500)
+            && request.resource.data.actorUid == request.auth.uid;
+        }
+        allow read: if isFinance(orgId);
+        allow create: if isMember(orgId) && validAudit();
+        allow update, delete: if false;
+      }
+
+      // ---------- properties ----------
+      match /properties/{id} {
+        function valid() {
+          return has(["name", "city", "kind", "areaSqft"]) && only(["name", "city", "kind", "areaSqft"])
+            && s("name", 200) && s("city", 120) && s("kind", 80) && num("areaSqft");
+        }
+        allow read: if isMember(orgId);
+        allow write: if hasRole(orgId, ["Finance Head", "Lease Team"]) && valid();
+      }
+
+      // ---------- leases ----------
+      match /leases/{id} {
+        function valid() {
+          return has(["propertyUid", "tenantName", "tenantPan", "unit", "startMonth", "endMonth", "exclusions", "categories"])
+            && only(["propertyUid", "tenantName", "tenantPan", "unit", "startMonth", "endMonth", "exclusions", "categories", "startDate", "endDate"])
+            && s("propertyUid", 200) && s("tenantName", 300) && s("tenantPan", 40) && s("unit", 200)
+            && month("startMonth") && month("endMonth") && s("exclusions", 5000)
+            && optS("startDate", 20) && optS("endDate", 20)
+            && (!("startDate" in request.resource.data) || request.resource.data.get("startDate", "") == "" || request.resource.data.startDate.matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+            && (!("endDate" in request.resource.data) || request.resource.data.get("endDate", "") == "" || request.resource.data.endDate.matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+            && request.resource.data.categories is list && request.resource.data.categories.size() <= 20;
+        }
+        allow read: if isMember(orgId);
+        allow write: if hasRole(orgId, ["Finance Head", "Lease Team"]) && valid();
+      }
+
+      // ---------- terms ----------
+      match /terms/{id} {
+        function valid() {
+          return has(["leaseUid", "label", "kind", "valueText", "page", "clause", "status"])
+            && only(["leaseUid", "label", "kind", "valueText", "valueNum", "docUid", "page", "clause",
+                     "status", "effectiveFrom", "fromMonth", "toMonth", "supersededByUid"])
+            && s("leaseUid", 200) && s("label", 300) && s("valueText", 5000) && s("page", 120) && s("clause", 500)
+            && request.resource.data.kind in ["area", "baseRent", "increasePct", "increaseMonth", "cam", "charge",
+                 "rentFree", "deposit", "lockInEnd", "expiry", "dueDay", "graceDays", "lateInterestPct",
+                 "minimumGuarantee", "sharePct", "other"]
+            && request.resource.data.status in ["confirmed", "flagged", "unclear", "pending"]
+            && optNum("valueNum") && optS("docUid", 200) && optS("effectiveFrom", 20)
+            && optS("fromMonth", 20) && optS("toMonth", 20) && optS("supersededByUid", 200);
+        }
+        allow read: if isMember(orgId);
+        allow create: if hasRole(orgId, ["Finance Head", "Lease Team", "Reviewer"]) && valid()
+          && (request.resource.data.status != "confirmed" || hasRole(orgId, ["Finance Head", "Reviewer"]));
+        allow update: if hasRole(orgId, ["Finance Head", "Lease Team", "Reviewer"]) && valid()
+          && (hasRole(orgId, ["Finance Head", "Reviewer"])
+              || request.resource.data.status == resource.data.status);
+        allow delete: if hasRole(orgId, ["Finance Head", "Lease Team"]);
+      }
+
+      // ---------- documents ----------
+      match /documents/{id} {
+        function valid() {
+          return has(["name", "kind", "sizeKb", "uploadedOn", "status", "version", "storagePath"])
+            && only(["name", "kind", "sizeKb", "uploadedOn", "leaseUid", "findingUid", "status", "version",
+                     "replacesUid", "storagePath", "textExcerpt", "jobStatus", "jobNote", "jobError"])
+            && s("name", 400) && s("kind", 120) && s("uploadedOn", 60) && s("storagePath", 600)
+            && request.resource.data.status in ["uploaded", "processing", "terms-pending", "ready", "unreadable", "failed"]
+            && num("sizeKb") && request.resource.data.version is int && request.resource.data.version >= 1
+            && optS("leaseUid", 200) && optS("findingUid", 200) && optS("replacesUid", 200)
+            && optS("textExcerpt", 8000) && optS("jobStatus", 40) && optS("jobNote", 8000) && optS("jobError", 1000);
+        }
+        allow read: if isMember(orgId);
+        allow create, update: if hasRole(orgId, ["Finance Head", "Lease Team", "Billing Team"]) && valid();
+        allow delete: if hasRole(orgId, ["Finance Head", "Lease Team"]);
+      }
+
+      // ---------- invoices ----------
+      match /invoices/{id} {
+        function valid() {
+          return has(["leaseUid", "month", "number", "rentAmount", "camAmount", "otherCharges", "gstPct", "status", "interestCharged", "shortReason"])
+            && only(["leaseUid", "month", "number", "rentAmount", "camAmount", "otherCharges", "gstPct", "status",
+                     "interestCharged", "shortReason", "evidenceDocUid", "source", "zohoId", "tallyRef"])
+            && s("leaseUid", 200) && month("month") && s("number", 200)
+            && num("rentAmount") && num("camAmount") && num("otherCharges") && num("gstPct") && num("interestCharged")
+            && request.resource.data.status in ["issued", "cancelled", "credited"]
+            && s("shortReason", 200) && optS("evidenceDocUid", 200) && optS("source", 80)
+            && optS("zohoId", 200) && optS("tallyRef", 200);
+        }
+        allow read: if isMember(orgId);
+        allow write: if hasRole(orgId, ["Finance Head", "Billing Team"]) && valid();
+      }
+
+      // ---------- payments ----------
+      match /payments/{id} {
+        function valid() {
+          return has(["date", "amount", "payerName", "reference", "allocations"])
+            && only(["date", "amount", "payerName", "reference", "allocations"])
+            && s("date", 40) && request.resource.data.amount is number && request.resource.data.amount > 0
+            && s("payerName", 300) && s("reference", 300)
+            && request.resource.data.allocations is list && request.resource.data.allocations.size() <= 50;
+        }
+        allow read: if isMember(orgId);
+        allow write: if hasRole(orgId, ["Finance Head", "Billing Team"]) && valid();
+      }
+
+      // ---------- usage ----------
+      match /usage/{id} {
+        function valid() {
+          return has(["leaseUid", "month", "chargeLabel", "quantity", "unit"])
+            && only(["leaseUid", "month", "chargeLabel", "quantity", "unit"])
+            && s("leaseUid", 200) && month("month") && s("chargeLabel", 300) && num("quantity") && s("unit", 40);
+        }
+        allow read: if isMember(orgId);
+        allow write: if hasRole(orgId, ["Finance Head", "Billing Team"]) && valid();
+      }
+
+      // ---------- tds + reminders ----------
+      match /tds/{id} {
+        function valid() {
+          return has(["tenantName", "pan", "periodLabel", "form", "baseExclGst", "ratePct", "deducted", "certificateStatus", "certificateDate", "filingDeadline", "reminderState"])
+            && only(["tenantName", "pan", "periodLabel", "form", "baseExclGst", "ratePct", "deducted", "certificateStatus", "certificateDate", "filingDeadline", "reminderState"])
+            && s("tenantName", 300) && s("pan", 40) && s("periodLabel", 120) && s("form", 80)
+            && num("baseExclGst") && num("ratePct") && num("deducted")
+            && request.resource.data.certificateStatus in ["received", "missing", "matched-26as"]
+            && s("certificateDate", 40) && s("filingDeadline", 40)
+            && request.resource.data.reminderState in ["not-due", "draft", "approved", "sent", "none"];
+        }
+        allow read: if isMember(orgId);
+        allow write: if hasRole(orgId, ["Finance Head", "Billing Team"]) && valid();
+      }
+
+      match /reminders/{id} {
+        function valid() {
+          return has(["tdsUid", "status", "draftText"]) && only(["tdsUid", "status", "draftText"])
+            && s("tdsUid", 200) && s("status", 40) && s("draftText", 5000);
+        }
+        allow read: if isMember(orgId);
+        allow write: if hasRole(orgId, ["Finance Head", "Billing Team"]) && valid();
+      }
+
+      // ---------- sales ----------
+      match /sales/{id} {
+        function valid() {
+          return has(["leaseUid", "month", "billedAmount", "categoryAmounts"])
+            && only(["leaseUid", "month", "reportedSales", "certSales", "billedAmount", "categoryAmounts", "source"])
+            && s("leaseUid", 200) && month("month") && num("billedAmount")
+            && optNum("reportedSales") && optNum("certSales") && optS("source", 80)
+            && request.resource.data.categoryAmounts is list && request.resource.data.categoryAmounts.size() <= 20;
+        }
+        allow read: if isMember(orgId);
+        allow write: if hasRole(orgId, ["Finance Head", "Billing Team"]) && valid();
+      }
+
+      // ---------- findings ----------
+      match /findings/{id} {
+        function valid() {
+          return has(["title", "type", "periodLabel", "state", "clauseRef", "calcSteps", "invoiceUids"])
+            && only(["leaseUid", "title", "type", "amount", "periodLabel", "state", "clauseText", "clauseRef",
+                     "calcSteps", "invoiceUids", "usageNote", "outcomeReason", "sentAt", "markedWrong",
+                     "autoKey", "notes", "history", "computedHash", "ruleVersion", "timeBarredAmount"])
+            && s("title", 500) && s("type", 200) && s("periodLabel", 200) && s("clauseRef", 1000)
+            && request.resource.data.state in ["Detected", "In review", "Confirmed", "Approved", "Billed",
+                 "Partly received", "Received", "Rejected", "Disputed", "Written off"]
+            && optNum("amount") && optS("leaseUid", 200) && optS("clauseText", 5000)
+            && optS("usageNote", 2000) && optS("outcomeReason", 2000) && optS("sentAt", 60) && optS("autoKey", 400)
+            && optS("computedHash", 200) && optS("ruleVersion", 40) && optNum("timeBarredAmount")
+            && (!( "markedWrong" in request.resource.data) || request.resource.data.markedWrong is bool)
+            && (request.resource.data.state in ["Detected", "In review", "Confirmed", "Approved", "Billed", "Partly received", "Received"]
+                || ("outcomeReason" in request.resource.data && request.resource.data.outcomeReason is string && request.resource.data.outcomeReason.size() > 0))
+            && request.resource.data.calcSteps is list && request.resource.data.calcSteps.size() <= 100
+            && request.resource.data.invoiceUids is list && request.resource.data.invoiceUids.size() <= 200
+            && (!("notes" in request.resource.data) || (request.resource.data.notes is list && request.resource.data.notes.size() <= 200))
+            && (!("history" in request.resource.data) || (request.resource.data.history is list && request.resource.data.history.size() <= 200));
+        }
+        function transitionOk() {
+          let ns = request.resource.data.state;
+          let os = resource.data.state;
+          return (!("sentAt" in request.resource.data && request.resource.data.sentAt != resource.data.get("sentAt", null)) || isFinance(orgId))
+            && (ns != "Approved" || os == "Approved" || isFinance(orgId))
+            && (ns != "Approved" || (request.resource.data.clauseText is string && request.resource.data.clauseText.size() > 0 && request.resource.data.calcSteps.size() > 0));
+        }
+        allow read: if isMember(orgId);
+        allow create: if hasRole(orgId, ["Finance Head", "Reviewer", "Billing Team"]) && valid()
+          && request.resource.data.state == "Detected"
+          && !("sentAt" in request.resource.data && request.resource.data.sentAt != null);
+        function billingOk() {
+          let changed = request.resource.data.diff(resource.data).affectedKeys();
+          return request.resource.data.state == resource.data.state
+            ? (resource.data.state in ["Detected", "In review"] || changed.hasOnly(["state", "invoiceUids", "notes", "history"]))
+            : (request.resource.data.state in ["Billed", "Partly received", "Received"] && changed.hasOnly(["state", "invoiceUids", "notes", "history"]));
+        }
+        allow update: if valid() && (
+          (hasRole(orgId, ["Finance Head", "Reviewer"]) && transitionOk())
+          || (hasRole(orgId, ["Billing Team"]) && billingOk()));
+        allow delete: if false;
+      }
+
+      // ---------- tenant maps ----------
+      match /tenantMaps/{id} {
+        function valid() {
+          return has(["bankName", "leaseUid"]) && only(["bankName", "leaseUid"])
+            && s("bankName", 300) && s("leaseUid", 200);
+        }
+        allow read: if isMember(orgId);
+        allow write: if hasRole(orgId, ["Finance Head", "Billing Team", "Lease Team"]) && valid();
+      }
+
+      // ---------- snapshots ----------
+      match /snapshots/{id} {
+        function valid() {
+          return has(["dateLabel", "rentRollAnnual", "billed", "received", "openDisputes", "verifiedFigures", "totalFigures"])
+            && only(["dateLabel", "rentRollAnnual", "billed", "received", "openDisputes", "verifiedFigures", "totalFigures"])
+            && s("dateLabel", 60) && num("rentRollAnnual") && num("billed") && num("received")
+            && num("openDisputes") && num("verifiedFigures") && num("totalFigures");
+        }
+        allow read: if isMember(orgId);
+        allow create: if isFinance(orgId) && valid();
+        allow update, delete: if isFinance(orgId) && valid();
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

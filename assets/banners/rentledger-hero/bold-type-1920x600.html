@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 1920px; height: 600px; overflow: hidden; }
+  body {
+    font-family: "IBM Plex Sans", -apple-system, "Segoe UI", sans-serif;
+    background: #1e1b17;
+    color: #f5f1e8;
+    position: relative;
+  }
+  .dot { position: absolute; border-radius: 50%; background: #c14e24; transform: scaleY(0.42); }
+  .frame {
+    position: relative; z-index: 1;
+    height: 100%;
+    padding: 54px 170px 58px;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .toprow { display: flex; align-items: baseline; justify-content: space-between; }
+  .logo { font-size: 30px; font-weight: 700; letter-spacing: -0.01em; }
+  .logo em { font-style: normal; color: #f0643a; }
+  .eyebrow { font-size: 15px; font-weight: 600; letter-spacing: 0.22em; color: #b3ab9c; text-transform: uppercase; }
+  .mid { display: flex; align-items: flex-end; justify-content: space-between; gap: 80px; }
+  h1 { font-size: 88px; line-height: 1.05; font-weight: 600; letter-spacing: -0.015em; }
+  h1 .ember { color: #f0643a; }
+  .sub { margin-top: 26px; font-size: 27px; line-height: 1.35; color: #cfc8b8; max-width: 860px; }
+  .cta-block { flex-shrink: 0; text-align: left; padding-bottom: 6px; }
+  .cta {
+    display: inline-block;
+    background: #f2c6cf; color: #1e1b17;
+    font-size: 21px; font-weight: 600;
+    padding: 19px 34px; border-radius: 999px;
+    white-space: nowrap;
+  }
+  .micro { margin-top: 20px; font-size: 16.5px; line-height: 1.45; color: #b3ab9c; max-width: 400px; }
+</style>
+</head>
+<body>
+  <span class="dot" style="top:8%;left:26%;width:20px;height:20px;opacity:.55"></span>
+  <span class="dot" style="top:5%;left:44%;width:14px;height:14px;opacity:.5"></span>
+  <span class="dot" style="top:24%;left:57%;width:22px;height:22px;opacity:.45"></span>
+  <span class="dot" style="top:19%;left:83%;width:15px;height:15px;opacity:.55"></span>
+  <span class="dot" style="top:16%;left:90%;width:18px;height:18px;opacity:.4"></span>
+  <span class="dot" style="top:90%;left:18%;width:16px;height:16px;opacity:.4"></span>
+  <span class="dot" style="top:86%;left:55%;width:20px;height:20px;opacity:.35"></span>
+  <span class="dot" style="top:80%;left:84%;width:14px;height:14px;opacity:.45"></span>
+  <span class="dot" style="top:30%;left:94%;width:12px;height:12px;opacity:.5"></span>
+  <span class="dot" style="top:64%;left:4%;width:13px;height:13px;opacity:.4"></span>
+  <div class="frame">
+    <div class="toprow">
+      <div class="logo">Rent<em>Ledger</em></div>
+      <div class="eyebrow">Revenue assurance for commercial landlords</div>
+    </div>
+    <div class="mid">
+      <div>
+        <h1>Lease says one thing.<br />Invoice says <span class="ember">another.</span></h1>
+        <p class="sub">We connect the three — lease, invoice and bank receipt — and show the proof for every gap.</p>
+      </div>
+      <div class="cta-block">
+        <span class="cta">Start with a paid audit — up to 10 leases</span>
+        <p class="micro">₹50,000 one-time. Nothing reaches a tenant without your approval.</p>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

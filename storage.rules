@@ -1,0 +1,30 @@
+rules_version = '2';
+
+// RentLedger document storage.
+// Path: orgs/{orgId}/documents/{documentId}/{filename}
+// Membership and roles live in Firestore (orgs/{orgId}/members/{uid}).
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() { return request.auth != null; }
+    function roleOf(orgId) {
+      let m = /databases/(default)/documents/orgs/$(orgId)/members/$(request.auth.uid);
+      return exists(m) ? get(m).data.role : "";
+    }
+    function isMember(orgId) { return signedIn() && roleOf(orgId) != ""; }
+    function hasRole(orgId, roles) { return roleOf(orgId) in roles; }
+
+    match /orgs/{orgId}/documents/{documentId}/{file=**} {
+      allow read: if isMember(orgId);
+      allow create, update: if hasRole(orgId, ["Finance Head", "Lease Team", "Billing Team"])
+        && request.resource.size < 25 * 1024 * 1024
+        && request.resource.contentType in ["application/pdf", "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/plain"];
+      allow delete: if hasRole(orgId, ["Finance Head", "Lease Team"]);
+    }
+
+    match /{allPath=**} {
+      allow read, write: if false;
+    }
+  }
+}
