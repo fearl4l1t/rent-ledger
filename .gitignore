@@ -1,12 +1,7 @@
 node_modules/
 dist/
-server/dist/
-server/data/
+.build/
+*.tsbuildinfo
 .env
 .env.local
-server/.env
-server/.env.test
-*.log
 .DS_Store
-
-*.tsbuildinfo
